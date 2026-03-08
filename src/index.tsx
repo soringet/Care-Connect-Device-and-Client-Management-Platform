@@ -34,6 +34,7 @@ app.use('/api/*', cors({
 // Static assets
 app.use('/static/*', serveStatic({ root: './' }))
 
+
 // API Routes
 app.route('/api/auth', authRoutes)
 app.route('/api/clients', clientRoutes)
@@ -145,8 +146,8 @@ function getLoginHTML(): string {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Care Connect — Sign In</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="/static/tailwind.min.css">
+  <link rel="stylesheet" href="/static/fa.min.css">
   <style>
     .gradient-bg { background: linear-gradient(135deg, #0f4c81 0%, #1a7a4a 100%); }
   </style>
@@ -240,9 +241,9 @@ function getAppHTML(): string {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Care Connect Operations</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/tailwind.min.css">
+  <link rel="stylesheet" href="/static/fa.min.css">
+  <script src="/static/chart.min.js"></script>
   <style>
     :root { --sidebar-width: 240px; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
