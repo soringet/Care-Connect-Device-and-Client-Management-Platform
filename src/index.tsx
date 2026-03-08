@@ -276,8 +276,11 @@ function getAppHTML(): string {
     .pulse-dot.offline { background: #dc2626; }
     .pulse-dot.unassigned { background: #9ca3af; }
     input, select, textarea { transition: border-color 0.15s; }
-    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1rem; }
-    .modal-box { background: white; border-radius: 16px; max-height: 90vh; overflow-y: auto; width: 100%; max-width: 640px; }
+    .modal-overlay { position: fixed; top:0; left:0; right:0; bottom:0; background: rgba(0,0,0,0.6); z-index: 99999 !important; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+    .modal-overlay.hidden { display: none !important; }
+    .modal-box { background: white; border-radius: 16px; max-height: 90vh; overflow-y: auto; width: 100%; max-width: 640px; position: relative; }
+    .modal-close-btn { position: absolute; top: 10px; right: 10px; width: 44px; height: 44px; border-radius: 8px; background: #ef4444; border: none; cursor: pointer !important; font-size: 22px; font-weight: bold; display: flex; align-items: center; justify-content: center; color: white; z-index: 999999 !important; pointer-events: all !important; }
+    .modal-close-btn:hover { background: #dc2626; }
     @media (max-width: 768px) {
       #sidebar { display: none; }
       #main-content { width: 100%; }
@@ -519,6 +522,7 @@ function getAppHTML(): string {
   <!-- Alert Detail Modal -->
   <div id="alert-detail-modal" class="modal-overlay hidden">
     <div class="modal-box w-full max-w-2xl">
+      <button class="modal-close-btn" onclick="closeModal('alert-detail-modal')" title="Close">✕</button>
       <div id="alert-detail-content"></div>
     </div>
   </div>
@@ -526,6 +530,7 @@ function getAppHTML(): string {
   <!-- Client Detail Modal -->
   <div id="client-detail-modal" class="modal-overlay hidden">
     <div class="modal-box w-full max-w-2xl">
+      <button class="modal-close-btn" onclick="closeModal('client-detail-modal')" title="Close">✕</button>
       <div id="client-detail-content"></div>
     </div>
   </div>
@@ -533,10 +538,10 @@ function getAppHTML(): string {
   <!-- Client Create/Edit Modal -->
   <div id="client-modal" class="modal-overlay hidden">
     <div class="modal-box">
+      <button class="modal-close-btn" onclick="closeModal('client-modal')" title="Close">✕</button>
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
           <h3 id="client-modal-title" class="text-lg font-semibold text-gray-800">Add Client</h3>
-          <button onclick="closeModal('client-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="client-form" class="space-y-4">
           <div class="grid grid-cols-2 gap-4">
@@ -626,10 +631,10 @@ function getAppHTML(): string {
   <!-- Device Create Modal -->
   <div id="device-modal" class="modal-overlay hidden">
     <div class="modal-box">
+      <button class="modal-close-btn" onclick="closeModal('device-modal')" title="Close">✕</button>
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
           <h3 id="device-modal-title" class="text-lg font-semibold text-gray-800">Add Device</h3>
-          <button onclick="closeModal('device-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="device-form" class="space-y-4">
           <div class="grid grid-cols-2 gap-4">
@@ -693,6 +698,7 @@ function getAppHTML(): string {
   <!-- Device Detail Modal -->
   <div id="device-detail-modal" class="modal-overlay hidden">
     <div class="modal-box w-full max-w-2xl">
+      <button class="modal-close-btn" onclick="closeModal('device-detail-modal')" title="Close">✕</button>
       <div id="device-detail-content"></div>
     </div>
   </div>
@@ -700,10 +706,10 @@ function getAppHTML(): string {
   <!-- User Create Modal -->
   <div id="user-modal" class="modal-overlay hidden">
     <div class="modal-box">
+      <button class="modal-close-btn" onclick="closeModal('user-modal')" title="Close">✕</button>
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
           <h3 id="user-modal-title" class="text-lg font-semibold text-gray-800">Add User</h3>
-          <button onclick="closeModal('user-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="user-form" class="space-y-4">
           <div>
@@ -738,10 +744,10 @@ function getAppHTML(): string {
   <!-- Create Alert Modal -->
   <div id="create-alert-modal" class="modal-overlay hidden">
     <div class="modal-box">
+      <button class="modal-close-btn" onclick="closeModal('create-alert-modal')" title="Close">✕</button>
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
           <h3 class="text-lg font-semibold text-gray-800">Create Alert</h3>
-          <button onclick="closeModal('create-alert-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="create-alert-form" class="space-y-4">
           <div class="grid grid-cols-2 gap-4">

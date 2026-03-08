@@ -32,8 +32,17 @@ function toast(msg, type = 'success') {
   setTimeout(() => t.classList.add('hidden'), 3500)
 }
 
-function openModal(id) { $(id).classList.remove('hidden') }
-function closeModal(id) { $(id).classList.add('hidden') }
+function openModal(id) {
+  const el = document.getElementById(id)
+  if (el) { el.classList.remove('hidden'); el.style.display = 'flex'; }
+}
+function closeModal(id) {
+  const el = document.getElementById(id)
+  if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+}
+// Make globally accessible from onclick attributes
+window.closeModal = closeModal
+window.openModal = openModal
 
 function formatDateTime(dt) {
   if (!dt) return '—'
@@ -437,7 +446,7 @@ async function openAlertDetail(id) {
         </div>
         <div class="flex items-center gap-2">
           ${statusBadge(a.status)}
-          <button onclick="closeModal('alert-detail-modal')" class="text-gray-400 hover:text-gray-600 ml-2"><i class="fas fa-times text-xl"></i></button>
+          
         </div>
       </div>
 
@@ -652,7 +661,7 @@ async function openClientDetail(id) {
         </div>
         <div class="flex items-center gap-2">
           ${canWrite ? `<button onclick="closeModal('client-detail-modal');openEditClient(${c.id})" class="text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg flex items-center gap-1"><i class="fas fa-pencil text-xs"></i> Edit</button>` : ''}
-          <button onclick="closeModal('client-detail-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
+          
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mb-5">
@@ -821,7 +830,7 @@ async function openDeviceDetail(id) {
         <div class="flex items-center gap-2">
           ${statusBadge(d.status)}
           ${canWrite ? `<button onclick="closeModal('device-detail-modal');openEditDevice(${d.id})" class="text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg flex items-center gap-1"><i class="fas fa-pencil text-xs"></i> Edit</button>` : ''}
-          <button onclick="closeModal('device-detail-modal')" class="text-gray-400 hover:text-gray-600 ml-1"><i class="fas fa-times text-xl"></i></button>
+          
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mb-5">
@@ -1005,6 +1014,15 @@ async function toggleUserActive(userId, currentActive) {
 // ============================================================
 document.addEventListener('DOMContentLoaded', () => {
 
+  // Close any open modal with Escape key
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => {
+        closeModal(m.id)
+      })
+    }
+  })
+
   // Client form (create + edit)
   $('client-form')?.addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -1156,3 +1174,25 @@ async function init() {
 }
 
 init()
+
+// ============================================================
+// EXPOSE ALL FUNCTIONS GLOBALLY (for onclick= attributes)
+// ============================================================
+window.navigate = navigate
+window.logout = logout
+window.refreshCurrentPage = refreshCurrentPage
+window.filterAlerts = filterAlerts
+window.loadAlerts = loadAlerts
+window.loadClients = loadClients
+window.loadDevices = loadDevices
+window.debounceSearch = debounceSearch
+window.openCreateAlertModal = openCreateAlertModal
+window.goToAlertPage = goToAlertPage
+window.goToClientPage = goToClientPage
+window.goToDevicePage = goToDevicePage
+window.openEditUser = openEditUser
+window.openAlertDetail = openAlertDetail
+window.openClientDetail = openClientDetail
+window.openDeviceDetail = openDeviceDetail
+window.openEditClient = openEditClient
+window.openEditDevice = openEditDevice
