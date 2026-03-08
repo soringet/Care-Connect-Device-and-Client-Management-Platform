@@ -42,6 +42,89 @@ app.route('/api/alerts', alertRoutes)
 app.route('/api/dashboard', dashboardRoutes)
 app.route('/api/users', userRoutes)
 
+// Public webhook endpoint (no auth - vendors call this)
+// POST /api/webhook/:source  e.g. /api/webhook/tunstall
+app.post('/api/webhook/:source', async (c) => {
+  try {
+    const source = c.req.param('source')
+    const payload = await c.req.json()
+    // Forward to device webhook handler (reuse normalizer logic inline)
+    const normalized = normalizeWebhookPayload(source, payload)
+    if (!normalized || !normalized.deviceApiId) {
+      return c.json({ received: true, processed: false, reason: 'No device ID in payload' })
+    }
+    const device = await c.env.DB.prepare(
+      'SELECT id, client_id FROM devices WHERE manufacturer_api_id = ? OR device_id = ? LIMIT 1'
+    ).bind(normalized.deviceApiId, normalized.deviceApiId).first<any>()
+    if (!device) {
+      return c.json({ received: true, processed: false, reason: 'Device not found' })
+    }
+    const ts = new Date().toISOString().replace('T', ' ').slice(0, 19)
+    await c.env.DB.prepare(
+      `UPDATE devices SET status = ?, last_checkin_at = ?,
+       battery_level = COALESCE(?, battery_level),
+       signal_strength = COALESCE(?, signal_strength),
+       raw_telemetry = ?, updated_at = ? WHERE id = ?`
+    ).bind(normalized.status || 'online', ts, normalized.batteryLevel ?? null,
+      normalized.signalStrength ?? null, JSON.stringify(payload), ts, device.id).run()
+    await c.env.DB.prepare(
+      `INSERT INTO device_telemetry (device_id, recorded_at, battery_level, signal_strength, status, raw_data)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(device.id, ts, normalized.batteryLevel ?? null,
+      normalized.signalStrength ?? null, normalized.status || 'online', JSON.stringify(payload)).run()
+    if (normalized.alertType) {
+      const sev = normalized.alertType === 'sos' || normalized.alertType === 'fall_detected' ? 'critical'
+        : normalized.alertType === 'device_offline' || normalized.alertType === 'tamper' ? 'high'
+        : normalized.alertType === 'low_battery' && (normalized.batteryLevel ?? 100) < 15 ? 'critical'
+        : normalized.alertType === 'low_battery' ? 'high' : 'medium'
+      const titles: Record<string, string> = {
+        sos: 'SOS Emergency Alert', fall_detected: 'Fall Detection Alert',
+        low_battery: 'Low Battery Warning', device_offline: 'Device Offline',
+        sensor_door: 'Door Sensor Triggered', sensor_motion: 'Motion Detected',
+        sensor_bed: 'Bed Sensor Alert', tamper: 'Device Tamper Alert',
+        check_in_missed: 'Missed Check-In', other: 'Device Event'
+      }
+      await c.env.DB.prepare(
+        `INSERT INTO alerts (device_id, client_id, alert_type, severity, title, description,
+         status, triggered_at, external_event_id, integration_source, raw_payload, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)`
+      ).bind(device.id, device.client_id, normalized.alertType, sev,
+        titles[normalized.alertType] || 'Device Alert', normalized.description || null,
+        ts, normalized.externalEventId || null, source, JSON.stringify(payload), ts, ts).run()
+    }
+    return c.json({ received: true, processed: true })
+  } catch (err) {
+    console.error('Webhook error:', err)
+    return c.json({ error: 'Webhook processing failed' }, 500)
+  }
+})
+
+function normalizeWebhookPayload(source: string, payload: any) {
+  switch (source.toLowerCase()) {
+    case 'tunstall':
+      return { deviceApiId: payload.device_id || payload.deviceId, status: payload.online ? 'online' : 'offline',
+        batteryLevel: payload.battery_percentage ?? null, signalStrength: payload.signal_level ?? null,
+        alertType: ({ ALARM: 'sos', FALL: 'fall_detected', LOW_BATTERY: 'low_battery', OFFLINE: 'device_offline', TAMPER: 'tamper' } as any)[payload.event_type?.toUpperCase()] || (payload.event_type ? 'other' : null),
+        description: payload.event_description || null, externalEventId: payload.event_id || null }
+    case 'tynetec':
+      return { deviceApiId: payload.serial || payload.device_serial, status: payload.status === 'ACTIVE' ? 'online' : 'offline',
+        batteryLevel: payload.battery ?? null, signalStrength: null,
+        alertType: ({ PERSONAL_ALARM: 'sos', FALL_DETECTION: 'fall_detected', BATTERY_LOW: 'low_battery', NO_MOVEMENT: 'check_in_missed' } as any)[payload.alarm_type?.toUpperCase()] || (payload.alarm_type ? 'other' : null),
+        description: payload.alarm_description || null, externalEventId: payload.alarm_id || null }
+    case 'sensio':
+      return { deviceApiId: payload.sensorId || payload.sensor_id, status: payload.isOnline ? 'online' : 'offline',
+        batteryLevel: payload.batteryLevel ?? null, signalStrength: payload.rssi ?? null,
+        alertType: ({ DOOR_OPEN: 'sensor_door', MOTION: 'sensor_motion', BED_EXIT: 'sensor_bed', LOW_BATTERY: 'low_battery', OFFLINE: 'device_offline' } as any)[payload.eventType?.toUpperCase()] || (payload.eventType ? 'other' : null),
+        description: payload.eventDetails || null, externalEventId: payload.eventId || null }
+    default:
+      return { deviceApiId: payload.device_id || payload.deviceId || payload.serial,
+        status: (payload.online === true || payload.status === 'online') ? 'online' : 'offline',
+        batteryLevel: payload.battery_level ?? payload.battery ?? null,
+        signalStrength: payload.signal_strength ?? payload.rssi ?? null,
+        alertType: null, description: null, externalEventId: null }
+  }
+}
+
 // Health check
 app.get('/api/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }))
 
@@ -292,15 +375,25 @@ function getAppHTML(): string {
 
       <!-- ALERTS PAGE -->
       <div id="page-alerts" class="page p-6">
-        <div class="flex items-center justify-between mb-5">
-          <div class="flex gap-2 flex-wrap">
-            <button onclick="filterAlerts('open')" class="alert-filter-btn active px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors" data-filter="open">Open</button>
-            <button onclick="filterAlerts('new')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors" data-filter="new">New</button>
-            <button onclick="filterAlerts('in_progress')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors" data-filter="in_progress">In Progress</button>
-            <button onclick="filterAlerts('resolved')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors" data-filter="resolved">Resolved</button>
-            <button onclick="filterAlerts('')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors" data-filter="">All</button>
+        <div class="mb-4">
+          <div class="flex items-center justify-between flex-wrap gap-3 mb-3">
+            <div class="flex gap-2 flex-wrap">
+              <button onclick="filterAlerts('open')" class="alert-filter-btn active px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors bg-blue-800 text-white border-blue-800" data-filter="open">Open</button>
+              <button onclick="filterAlerts('new')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors bg-white text-gray-600 border-gray-200" data-filter="new">New</button>
+              <button onclick="filterAlerts('in_progress')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors bg-white text-gray-600 border-gray-200" data-filter="in_progress">In Progress</button>
+              <button onclick="filterAlerts('resolved')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors bg-white text-gray-600 border-gray-200" data-filter="resolved">Resolved</button>
+              <button onclick="filterAlerts('')" class="alert-filter-btn px-3 py-1.5 text-sm rounded-lg border font-medium transition-colors bg-white text-gray-600 border-gray-200" data-filter="">All</button>
+            </div>
+            <button onclick="openCreateAlertModal()" class="bg-blue-800 hover:bg-blue-900 text-white px-4 py-2 text-sm rounded-lg flex items-center gap-2 write-only">
+              <i class="fas fa-plus"></i> Create Alert
+            </button>
           </div>
-          <div class="flex gap-2">
+          <div class="flex gap-2 flex-wrap">
+            <div class="relative">
+              <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm"></i>
+              <input type="text" id="alert-search" placeholder="Search alerts..." oninput="debounceSearch('alerts')"
+                class="pl-9 pr-4 py-1.5 text-sm border border-gray-200 rounded-lg w-48 focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
             <select id="alert-severity-filter" onchange="loadAlerts()" class="text-sm border border-gray-200 rounded-lg px-3 py-1.5">
               <option value="">All Severities</option>
               <option value="critical">Critical</option>
@@ -319,6 +412,8 @@ function getAppHTML(): string {
               <option value="sensor_bed">Bed Sensor</option>
               <option value="check_in_missed">Missed Check-in</option>
             </select>
+            <input type="date" id="alert-date-from" onchange="loadAlerts()" class="text-sm border border-gray-200 rounded-lg px-3 py-1.5" title="From date">
+            <input type="date" id="alert-date-to" onchange="loadAlerts()" class="text-sm border border-gray-200 rounded-lg px-3 py-1.5" title="To date">
           </div>
         </div>
         <div id="alerts-content">
@@ -439,7 +534,7 @@ function getAppHTML(): string {
     <div class="modal-box">
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
-          <h3 class="text-lg font-semibold text-gray-800">Add Client</h3>
+          <h3 id="client-modal-title" class="text-lg font-semibold text-gray-800">Add Client</h3>
           <button onclick="closeModal('client-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="client-form" class="space-y-4">
@@ -497,9 +592,25 @@ function getAppHTML(): string {
               <label class="block text-sm font-medium text-gray-700 mb-1">EC Relationship</label>
               <input type="text" name="emergency_contact_relationship" placeholder="e.g. Son, Daughter" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
             </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Phone (Secondary)</label>
+              <input type="tel" name="phone_secondary" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Email</label>
+              <input type="email" name="email" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Address Line 2</label>
+              <input type="text" name="address_line2" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
             <div class="col-span-2">
               <label class="block text-sm font-medium text-gray-700 mb-1">Clinical Notes</label>
               <textarea name="clinical_notes" rows="2" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Relevant medical/clinical information..."></textarea>
+            </div>
+            <div class="col-span-2">
+              <label class="block text-sm font-medium text-gray-700 mb-1">Ops Notes</label>
+              <textarea name="ops_notes" rows="2" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Operational notes..."></textarea>
             </div>
           </div>
           <div class="flex justify-end gap-3 pt-2">
@@ -516,7 +627,7 @@ function getAppHTML(): string {
     <div class="modal-box">
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
-          <h3 class="text-lg font-semibold text-gray-800">Add Device</h3>
+          <h3 id="device-modal-title" class="text-lg font-semibold text-gray-800">Add Device</h3>
           <button onclick="closeModal('device-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="device-form" class="space-y-4">
@@ -556,6 +667,14 @@ function getAppHTML(): string {
               <label class="block text-sm font-medium text-gray-700 mb-1">Activation Date</label>
               <input type="date" name="activation_date" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
             </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Firmware Version</label>
+              <input type="text" name="firmware_version" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Tags</label>
+              <input type="text" name="tags" placeholder="e.g. priority, new" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
             <div class="col-span-2">
               <label class="block text-sm font-medium text-gray-700 mb-1">Notes</label>
               <textarea name="notes" rows="2" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"></textarea>
@@ -563,7 +682,7 @@ function getAppHTML(): string {
           </div>
           <div class="flex justify-end gap-3 pt-2">
             <button type="button" onclick="closeModal('device-modal')" class="px-4 py-2 text-sm border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Cancel</button>
-            <button type="submit" class="px-4 py-2 text-sm bg-blue-800 text-white rounded-lg hover:bg-blue-900">Add Device</button>
+            <button type="submit" class="px-4 py-2 text-sm bg-blue-800 text-white rounded-lg hover:bg-blue-900">Save Device</button>
           </div>
         </form>
       </div>
@@ -582,7 +701,7 @@ function getAppHTML(): string {
     <div class="modal-box">
       <div class="p-6">
         <div class="flex items-center justify-between mb-5">
-          <h3 class="text-lg font-semibold text-gray-800">Add User</h3>
+          <h3 id="user-modal-title" class="text-lg font-semibold text-gray-800">Add User</h3>
           <button onclick="closeModal('user-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
         </div>
         <form id="user-form" class="space-y-4">
@@ -609,6 +728,67 @@ function getAppHTML(): string {
           <div class="flex justify-end gap-3 pt-2">
             <button type="button" onclick="closeModal('user-modal')" class="px-4 py-2 text-sm border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Cancel</button>
             <button type="submit" class="px-4 py-2 text-sm bg-blue-800 text-white rounded-lg hover:bg-blue-900">Create User</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Alert Modal -->
+  <div id="create-alert-modal" class="modal-overlay hidden">
+    <div class="modal-box">
+      <div class="p-6">
+        <div class="flex items-center justify-between mb-5">
+          <h3 class="text-lg font-semibold text-gray-800">Create Alert</h3>
+          <button onclick="closeModal('create-alert-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button>
+        </div>
+        <form id="create-alert-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-4">
+            <div class="col-span-2">
+              <label class="block text-sm font-medium text-gray-700 mb-1">Alert Title *</label>
+              <input type="text" name="title" required placeholder="e.g. Client uncontactable" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Alert Type *</label>
+              <select name="alert_type" required class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                <option value="">Select type...</option>
+                <option value="sos">SOS / Emergency</option>
+                <option value="fall_detected">Fall Detected</option>
+                <option value="device_offline">Device Offline</option>
+                <option value="low_battery">Low Battery</option>
+                <option value="check_in_missed">Missed Check-In</option>
+                <option value="sensor_door">Door Sensor</option>
+                <option value="sensor_motion">Motion Sensor</option>
+                <option value="sensor_bed">Bed Sensor</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Severity *</label>
+              <select name="severity" required class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                <option value="medium">Medium</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="low">Low</option>
+                <option value="info">Info</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Client ID</label>
+              <input type="number" name="client_id" placeholder="Client ID (optional)" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Device ID</label>
+              <input type="number" name="device_id" placeholder="Device row ID (optional)" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div class="col-span-2">
+              <label class="block text-sm font-medium text-gray-700 mb-1">Description</label>
+              <textarea name="description" rows="2" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Additional context..."></textarea>
+            </div>
+          </div>
+          <div class="flex justify-end gap-3 pt-2">
+            <button type="button" onclick="closeModal('create-alert-modal')" class="px-4 py-2 text-sm border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Cancel</button>
+            <button type="submit" class="px-4 py-2 text-sm bg-red-700 text-white rounded-lg hover:bg-red-800"><i class="fas fa-bell mr-1"></i>Create Alert</button>
           </div>
         </form>
       </div>
